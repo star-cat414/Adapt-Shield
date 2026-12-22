@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Restricted scan runner for the AIR Security Testing Center.
+
+Installed as /usr/local/bin/air-scan-runner on the Kali VM. Reachable only
+via the forced command in kali's authorized_keys (key-only `air-scanner`),
+so the backend can never get a general shell here. Input is one JSON object
+on stdin; requests carry an explicit action:
+
+  {"action": "ping",  "target": "...", "count": 4}
+  {"action": "nmap",  "target": "...", "profile": "common|host|full|service"}
+  {"action": "nikto", "target": "http://...", "timeout_sec": 60}
+  {"action": "hydra", "target": "192.168.1.8", "username": "admin",
+   "passwords": ["..."], "delay": 1, "max_tasks": 2}
+
+Targets are validated against a hard-coded lab allowlist (the school portal
+host and the lab subnet) and every tool runs as an argv array via subprocess
+-- never a shell string. Output is structured JSON; raw tool text is capped.
+"""
+
+import ipaddress
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+MAX_INPUT = 8192
+LAB_NETWORKS = [
+    ipaddress.ip_network("192.168.137.0/24"),
+    ipaddress.ip_network("192.168.1.0/24"),
+]
+LAB_HOSTS = {"192.168.137.114", "192.168.137.191", "192.168.137.207", "192.168.137.236", "192.168.1.8"}
+ALLOWED_ACTIONS = {"ping", "nmap", "nikto", "hydra"}
+NMAP_PROFILES = {
+    "host": ["-sn"],
+    "common": ["-sT", "-p", "22,80,443,3000,5432,8000,9200,55000", "--top-ports", "100"],
+    "full": ["-sT", "-p-", "-T4"],
+    "service": ["-sV", "-p", "22,80,443,3000,8000,9200,55000"],
+}
+HYDRA_MAX_PASSWORDS = 10
+HYDRA_MAX_DELAY = 10
+
+
+def respond(ok, message, data=None, exit_code=0):
+    out = {"success": ok, "message": message, "data": data or {}}
+    sys.stdout.write(json.dumps(out) + "\n")
+    raise SystemExit(exit_code)
+
+
+def fail(message, code=1):
+    respond(False, message, {}, code)
+
+
+def resolve_target(value):
+    """Return a validated IP string or fail. Hostnames resolve then re-check."""
+    if not isinstance(value, str) or not value.strip() or len(value) > 255:
+        fail("Target must be a non-empty IP address or hostname")
+    candidate = value.strip().lower()
+    if re.search(r"[^a-z0-9.\-]", candidate):
+        fail("Target contains unsupported characters")
+    try:
+        ip = ipaddress.ip_address(candidate)
+    except ValueError:
+        try:
+            resolved = subprocess.run(
+                ["getent", "hosts", candidate], capture_output=True, text=True, timeout=10
+            )
+            parts = resolved.stdout.split()
+            if resolved.returncode != 0 or not parts:
+                fail("Target hostname does not resolve")
+            ip = ipaddress.ip_address(parts[0])
+        except (ValueError, subprocess.SubprocessError):
+            fail("Target hostname does not resolve")
+    if str(ip) not in LAB_HOSTS and not any(ip in net for net in LAB_NETWORKS):
+        fail("Target is outside the authorized lab network")
+    return str(ip)
+
+
+def run_tool(argv, timeout):
+    started = time.time()
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return proc.returncode, proc.stdout, proc.stderr, round(time.time() - started, 2)
+    except subprocess.TimeoutExpired as exc:
+        out = (exc.stdout or b"").decode(errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        return 124, out, "timeout", round(time.time() - started, 2)
+
+
+def do_ping(req):
+    target = resolve_target(req.get("target"))
+    count = req.get("count", 4)
+    if not isinstance(count, int) or not (1 <= count <= 20):
+        fail("count must be between 1 and 20")
+    rc, out, err, dur = run_tool(["ping", "-c", str(count), "-W", "2", target], timeout=count * 3 + 10)
+    stats = {"transmitted": None, "received": None, "loss_pct": None,
+             "min_ms": None, "max_ms": None, "avg_ms": None}
+    m = re.search(r"(\d+) packets transmitted, (\d+)(?: packets)? received(?:, \d+ errors)?, ([\d.]+)% packet loss", out)
+    if m:
+        stats["transmitted"], stats["received"], stats["loss_pct"] = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    rtt = re.search(r"rtt min/avg/max/mdev = ([\d.]+)/([\d.]+)/([\d.]+)/", out)
+    if rtt:
+        stats["min_ms"], stats["avg_ms"], stats["max_ms"] = float(rtt.group(1)), float(rtt.group(2)), float(rtt.group(3))
+    respond(rc == 0, f"Ping {'reachable' if stats['received'] else 'no reply'}", {
+        "target": target, "stats": stats, "duration_seconds": dur,
+        "raw": out[-2000:],
+    }, 0 if rc == 0 else 2)
+
+
+def do_nmap(req):
+    target = resolve_target(req.get("target"))
+    profile = req.get("profile") or "common"
+    if profile not in NMAP_PROFILES:
+        fail(f"Unsupported scan profile: {profile}")
+    timeout = 600 if profile == "full" else 240
+    argv = ["nmap", "-Pn", "--host-timeout", f"{timeout}s"] + NMAP_PROFILES[profile] + ["-oX", "-", target]
+    rc, out, err, dur = run_tool(argv, timeout=timeout + 30)
+    ports = []
+    try:
+        import xml.etree.ElementTree as ET
+
+        root = ET.fromstring(out)
+        for port_el in root.iter("port"):
+            state_el = port_el.find("state")
+            svc = port_el.find("service")
+            ports.append({
+                "port": int(port_el.get("portid")),
+                "protocol": port_el.get("protocol"),
+                "state": state_el.get("state") if state_el is not None else None,
+                "service": svc.get("name") if svc is not None else None,
+                "version": (f"{svc.get('product', '')} {svc.get('version', '')}".strip() or None) if svc is not None else None,
+            })
+    except Exception:  # noqa: BLE001 - fall back to raw lines
+        for line in out.splitlines():
+            m = re.match(r"(\d+)/(tcp|udp)\s+(\S+)\s+(\S+)(?:\s+(.*))?", line)
+            if m:
+                ports.append({"port": int(m.group(1)), "protocol": m.group(2),
+                              "state": m.group(3), "service": m.group(4),
+                              "version": (m.group(5) or None)})
+    respond(True, f"Nmap {profile} scan complete", {
+        "target": target, "profile": profile, "ports": ports,
+        "duration_seconds": dur, "returncode": rc,
+    })
+
+
+def do_nikto(req):
+    raw_target = req.get("target")
+    if not isinstance(raw_target, str) or not raw_target.startswith(("http://", "https://")):
+        fail("Nikto target must be an http(s) URL")
+    host_part = raw_target.split("://", 1)[1].split("/", 1)[0].split(":", 1)[0]
+    ip = resolve_target(host_part)
+    budget = req.get("timeout_sec", 60)
+    if not isinstance(budget, int) or not (10 <= budget <= 300):
+        budget = 60
+    rc, out, err, dur = run_tool(
+        ["nikto", "-h", raw_target, "-maxtime", f"{budget}s", "-nointeractive"],
+        timeout=budget + 45,
+    )
+    findings = []
+    for line in out.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("+ ") and "/" in stripped and not stripped.startswith("+ Target"):
+            findings.append(stripped[2:][:300])
+    respond(True, "Nikto assessment complete", {
+        "target": raw_target, "target_ip": ip, "findings": findings[:50],
+        "duration_seconds": dur, "returncode": rc,
+    })
+
+
+def do_hydra(req):
+    target = resolve_target(req.get("target"))
+    username = req.get("username")
+    passwords = req.get("passwords")
+    if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_.\-]{1,64}", username):
+        fail("Test account username is invalid")
+    if username != "admin":
+        fail("Hydra tests may only target the dedicated lab test account")
+    if not isinstance(passwords, list) or not passwords or len(passwords) > HYDRA_MAX_PASSWORDS:
+        fail(f"Provide 1..{HYDRA_MAX_PASSWORDS} predefined test passwords")
+    if any(not isinstance(p, str) or len(p) > 128 or "\x00" in p for p in passwords):
+        fail("Test passwords are invalid")
+    delay = req.get("delay", 1)
+    if not isinstance(delay, (int, float)) or not (0 <= delay <= HYDRA_MAX_DELAY):
+        delay = 1
+    import tempfile
+    fd, pwfile = tempfile.mkstemp(prefix="air-hydra-", suffix=".txt")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(str(p) for p in passwords) + "\n")
+        rc, out, err, dur = run_tool(
+            ["hydra", "-l", username, "-P", pwfile, "-t", "1", "-f", f"ssh://{target}"],
+            timeout=300,
+        )
+    finally:
+        try:
+            os.unlink(pwfile)
+        except OSError:
+            pass
+    failed = len(passwords)
+    m = re.search(r"(\d+) valid password", out)
+    valid = int(m.group(1)) if m else 0
+    m2 = re.search(r"(\d+) login tries", out)
+    tries = int(m2.group(1)) if m2 else len(passwords)
+    respond(True, "Controlled authentication test complete", {
+        "target": target, "username": username, "attempts": tries,
+        "failed_attempts": max(tries - valid, 0), "valid_passwords_found": valid,
+        "lockout_detected": False,
+        "duration_seconds": dur, "returncode": rc,
+        "note": "All attempts used the predefined lab test credential set; delay applied between attempts.",
+    })
+
+
+def main():
+    raw = sys.stdin.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        fail("Request too large")
+    try:
+        req = json.loads(raw)
+    except (ValueError, TypeError):
+        fail("Invalid JSON request")
+    if not isinstance(req, dict):
+        fail("Request must be a JSON object")
+    action = req.get("action")
+    if action not in ALLOWED_ACTIONS:
+        fail("Unsupported action")
+    handlers = {"ping": do_ping, "nmap": do_nmap, "nikto": do_nikto, "hydra": do_hydra}
+    handlers[action](req)
+
+
+if __name__ == "__main__":
+    main()

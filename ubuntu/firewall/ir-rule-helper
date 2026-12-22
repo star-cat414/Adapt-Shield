@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Restricted rule-management helper for the AIR AI intelligence feature.
+
+Installed as /usr/local/sbin/ir-rule-helper (root-owned). Reachable only via
+`sudo -n` for the `hennel` account (dedicated sudoers drop-in). Input is one
+JSON object on stdin; output is one JSON object on stdout. It can only:
+
+* status         - report max rule ids and managed-file sizes
+* list           - list existing rules in the AIR-managed custom files
+* install        - append (Suricata) or insert (Wazuh) ONE validated rule
+* rollback       - remove or restore one previously installed rule
+* set-enabled    - comment/uncomment (Suricata) or enabled= attr (Wazuh)
+
+Every mutation is backed up first, staged through the engine's own syntax
+test (suricata -T / wazuh-analysisd -t), atomically replaced, and the engine
+is reloaded only after validation passes. Any failure restores the backup.
+Rule content and file paths are never taken from caller-controlled paths:
+targets are fixed constants and data travels as JSON, never shell strings.
+"""
+
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+SURICATA_FILE = "/var/lib/suricata/rules/local.rules"
+SURICATA_YAML = "/etc/suricata/suricata.yaml"
+WAZUH_FILE = "/var/ossec/etc/rules/local_rules.xml"
+LOG_PATH = "/var/log/ir-rule-helper.log"
+MAX_INPUT = 16384
+MAX_CONTENT = 8192
+ALLOWED_ACTIONS = {"status", "list", "install", "rollback", "set-enabled"}
+ENGINES = {"suricata", "wazuh"}
+
+
+def respond(success, action, message, error=None, exit_code=0, **extra):
+    out = {"success": success, "action": action, "message": message, "error": error}
+    out.update(extra)
+    sys.stdout.write(json.dumps(out) + "\n")
+    log(action, success, message)
+    raise SystemExit(exit_code)
+
+
+def fail(action, message, error, code=1):
+    respond(False, action, message, error=error, exit_code=code)
+
+
+def log(action, ok, msg):
+    safe = str(msg).replace("\n", " ")[:300]
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} action={action} success={ok} msg={safe}\n"
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        pass
+
+
+def read_request():
+    raw = sys.stdin.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        fail("unknown", "Request too large", "too_large", 1)
+    try:
+        req = json.loads(raw)
+    except (ValueError, TypeError):
+        fail("unknown", "Invalid JSON request", "invalid_json", 1)
+    if not isinstance(req, dict):
+        fail("unknown", "Request must be a JSON object", "invalid_request", 1)
+    return req
+
+
+def engine_file(engine):
+    return SURICATA_FILE if engine == "suricata" else WAZUH_FILE
+
+
+def read_file(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        return fh.read()
+
+
+def backup(path):
+    backup_dir = os.path.join(os.path.dirname(path), ".backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    dest = os.path.join(backup_dir, f"{os.path.basename(path)}.{int(time.time())}")
+    shutil.copy2(path, dest)
+    return dest
+
+
+def atomic_write(path, content):
+    directory = os.path.dirname(path)
+    # Preserve the target's ownership/mode: engines run as unprivileged
+    # users (suricata/wazuh) and must be able to read the replaced file.
+    try:
+        st = os.stat(path)
+        uid, gid, mode = st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode)
+    except OSError:
+        uid = gid = None
+        mode = 0o644
+    fd, tmp = tempfile.mkstemp(prefix=".ir-stage-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if uid is not None:
+            os.chown(tmp, uid, gid)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def run(cmd, timeout=90):
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return proc.returncode, (proc.stdout + proc.stderr)[-3000:]
+
+
+# --------------------------------------------------------------------------- #
+# Suricata helpers
+# --------------------------------------------------------------------------- #
+
+def suricata_sids(text):
+    return [int(m) for m in re.findall(r"sid:\s*(\d+)", text)]
+
+
+def suricata_validate(content, action):
+    """Run suricata's own config test against a staged full rules file."""
+    stage = None
+    try:
+        fd, stage = tempfile.mkstemp(prefix="ir-stage-", suffix=".rules")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        rc, out = run(["suricata", "-T", "-c", SURICATA_YAML, "-S", stage], timeout=120)
+        if rc != 0:
+            fail(action, f"Suricata rejected the staged rules: {out[-300:]}", "engine_validation_failed", 3)
+    finally:
+        if stage:
+            try:
+                os.unlink(stage)
+            except OSError:
+                pass
+
+
+def suricata_reload(action):
+    rc, _ = run(["systemctl", "reload", "suricata"], timeout=60)
+    if rc != 0:
+        # Fall back to restart when the unit lacks ExecReload support.
+        rc, _ = run(["systemctl", "restart", "suricata"], timeout=90)
+    if rc != 0:
+        fail(action, "Suricata reload failed after install", "reload_failed", 4)
+    rc, _ = run(["systemctl", "is-active", "suricata"], timeout=30)
+    if rc != 0:
+        fail(action, "Suricata not active after reload", "reload_failed", 4)
+
+
+def suricata_lines(text):
+    return text.splitlines()
+
+
+def find_suricata_line(lines, sid):
+    pat = re.compile(rf"\bsid:\s*{sid}\s*;")
+    for idx, line in enumerate(lines):
+        if pat.search(line) and not line.lstrip().startswith("#"):
+            return idx
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Wazuh helpers
+# --------------------------------------------------------------------------- #
+
+def wazuh_ids(text):
+    return [int(m) for m in re.findall(r'<rule\s+id="(\d+)"', text)]
+
+
+def wazuh_parse(text, action):
+    # local_rules.xml legitimately holds several top-level <group> elements
+    # (valid for Wazuh, invalid strict XML): parse under a synthetic root.
+    try:
+        return ET.fromstring(f"<root>{text}</root>")
+    except ET.ParseError as exc:
+        fail(action, f"Wazuh rule file is not well-formed XML: {exc}", "engine_validation_failed", 3)
+
+
+def wazuh_validate_file(action):
+    rc, out = run(["/var/ossec/bin/wazuh-analysisd", "-t"], timeout=120)
+    if rc != 0:
+        fail(action, f"wazuh-analysisd rejected the configuration: {out[-300:]}", "engine_validation_failed", 3)
+
+
+def wazuh_restart(action):
+    rc, _ = run(["systemctl", "restart", "wazuh-manager"], timeout=120)
+    if rc != 0:
+        fail(action, "Wazuh manager restart failed after install", "reload_failed", 4)
+    for _ in range(30):
+        rc, _ = run(["systemctl", "is-active", "wazuh-manager"], timeout=15)
+        if rc == 0:
+            return
+        time.sleep(2)
+    fail(action, "Wazuh manager not active after restart", "reload_failed", 4)
+
+
+def validate_wazuh_snippet(snippet, expected_id, action):
+    if "\x00" in snippet:
+        fail(action, "Rule content contains NUL bytes", "invalid_content", 1)
+    try:
+        root = ET.fromstring(f"<root>{snippet}</root>")
+    except ET.ParseError as exc:
+        fail(action, f"Rule snippet is not well-formed XML: {exc}", "invalid_content", 1)
+    rules = root.findall("rule")
+    if len(rules) != 1:
+        fail(action, "Content must contain exactly one <rule>", "invalid_content", 1)
+    if rules[0].get("id") != str(expected_id):
+        fail(action, "Rule id in content does not match the requested rule id", "invalid_content", 1)
+
+
+# --------------------------------------------------------------------------- #
+# Actions
+# --------------------------------------------------------------------------- #
+
+def action_status(req):
+    suri_text = read_file(SURICATA_FILE)
+    waz_text = read_file(WAZUH_FILE)
+    respond(True, "status", "ok", suricata_max_sid=max(suricata_sids(suri_text), default=0),
+            wazuh_max_id=max(wazuh_ids(waz_text), default=0),
+            suricata_file=SURICATA_FILE, wazuh_file=WAZUH_FILE, exit_code=0)
+
+
+def action_list(req):
+    engine = req.get("engine")
+    if engine == "suricata":
+        rules = []
+        for line in suricata_lines(read_file(SURICATA_FILE)):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            sid_m = re.search(r"sid:\s*(\d+)", line)
+            msg_m = re.search(r'msg:\s*"([^"]*)"', line)
+            sev_m = re.search(r"severity:\s*(\d+)", line)
+            if sid_m:
+                rules.append({"rule_id": sid_m.group(1), "name": (msg_m.group(1) if msg_m else "")[:200],
+                              "severity": sev_m.group(1) if sev_m else None, "content": stripped[:2000]})
+        respond(True, "list", "ok", engine=engine, rules=rules, exit_code=0)
+    text = read_file(WAZUH_FILE)
+    root = wazuh_parse(text, "list")
+    rules = []
+    for rule in root.iter("rule"):
+        desc = rule.findtext("description") or ""
+        rules.append({"rule_id": rule.get("id", ""), "name": desc.strip()[:200],
+                      "severity": rule.get("level"), "content": ET.tostring(rule, encoding="unicode")[:2000]})
+    respond(True, "list", "ok", engine="wazuh", rules=rules, exit_code=0)
+
+
+def check_common(req, action):
+    engine = req.get("engine")
+    if engine not in ENGINES:
+        fail(action, "Unsupported engine", "invalid_engine", 1)
+    rule_id = req.get("rule_id")
+    if not isinstance(rule_id, str) or not re.fullmatch(r"\d{1,10}", rule_id or ""):
+        fail(action, "rule_id must be a numeric string", "invalid_request", 1)
+    return engine, rule_id
+
+
+def action_install(req):
+    engine, rule_id = check_common(req, "install")
+    content = req.get("content")
+    if not isinstance(content, str) or not content.strip() or len(content) > MAX_CONTENT or "\x00" in content:
+        fail("install", "Rule content missing or too large", "invalid_content", 1)
+    path = engine_file(engine)
+    current = read_file(path)
+    backup_path = backup(path)
+    try:
+        if engine == "suricata":
+            if f"sid:{rule_id};" not in content and f"sid: {rule_id};" not in content:
+                fail("install", "Suricata content does not contain the requested sid", "invalid_content", 1)
+            if int(rule_id) in suricata_sids(current):
+                fail("install", "A rule with this sid already exists", "duplicate_rule", 1)
+            new_text = current.rstrip("\n") + "\n" + content.strip() + "\n"
+            suricata_validate(new_text.rstrip("\n") + "\n", "install")
+            atomic_write(path, new_text)
+            suricata_reload("install")
+        else:
+            validate_wazuh_snippet(content, rule_id, "install")
+            if int(rule_id) in wazuh_ids(current):
+                fail("install", "A rule with this id already exists", "duplicate_rule", 1)
+            if "</group>" not in current:
+                fail("install", "Unexpected Wazuh rules file structure", "config_error", 2)
+            new_text = current.replace("</group>", content.strip() + "\n</group>", 1) \
+                if current.count("</group>") == 1 else current.rsplit("</group>", 1)[0] + content.strip() + "\n</group>" + current.rsplit("</group>", 1)[1]
+            wazuh_parse(new_text, "install")
+            atomic_write(path, new_text)
+            try:
+                wazuh_validate_file("install")
+            except SystemExit:
+                atomic_write(path, current)
+                raise
+            wazuh_restart("install")
+    except SystemExit:
+        # Restore the backup on any failure after the backup point.
+        try:
+            atomic_write(path, read_file(backup_path))
+        except OSError:
+            pass
+        raise
+    respond(True, "install", "Rule installed and engine reloaded", engine=engine,
+            rule_id=rule_id, backup_path=backup_path, file_path=path, exit_code=0)
+
+
+def action_rollback(req):
+    engine, rule_id = check_common(req, "rollback")
+    previous = req.get("previous_content")
+    if previous is not None and (not isinstance(previous, str) or len(previous) > MAX_CONTENT or "\x00" in previous):
+        fail("rollback", "Previous content missing or too large", "invalid_content", 1)
+    path = engine_file(engine)
+    current = read_file(path)
+    backup_path = backup(path)
+    try:
+        if engine == "suricata":
+            lines = suricata_lines(current)
+            idx = find_suricata_line(lines, rule_id)
+            if idx is None:
+                fail("rollback", "Suricata rule not found", "not_found", 1)
+            if previous:
+                if f"sid:{rule_id}" not in previous and f"sid: {rule_id}" not in previous:
+                    fail("rollback", "Previous content sid mismatch", "invalid_content", 1)
+                lines[idx] = previous.strip()
+            else:
+                del lines[idx]
+            new_text = "\n".join(lines) + "\n"
+            suricata_validate(new_text, "rollback")
+            atomic_write(path, new_text)
+            suricata_reload("rollback")
+        else:
+            pattern = re.compile(rf'<rule\s+id="{rule_id}"[^>]*>.*?</rule>', re.S)
+            if not pattern.search(current):
+                fail("rollback", "Wazuh rule not found", "not_found", 1)
+            if previous:
+                validate_wazuh_snippet(previous, rule_id, "rollback")
+                new_text = pattern.sub(previous.strip(), current, count=1)
+            else:
+                new_text = pattern.sub("", current, count=1)
+            wazuh_parse(new_text, "rollback")
+            atomic_write(path, new_text)
+            try:
+                wazuh_validate_file("rollback")
+            except SystemExit:
+                atomic_write(path, current)
+                raise
+            wazuh_restart("rollback")
+    except SystemExit:
+        try:
+            atomic_write(path, read_file(backup_path))
+        except OSError:
+            pass
+        raise
+    respond(True, "rollback", "Rule rolled back and engine reloaded", engine=engine,
+            rule_id=rule_id, backup_path=backup_path, file_path=path, exit_code=0)
+
+
+def action_set_enabled(req):
+    engine, rule_id = check_common(req, "set-enabled")
+    enabled = req.get("enabled")
+    if not isinstance(enabled, bool):
+        fail("set-enabled", "enabled must be a boolean", "invalid_request", 1)
+    path = engine_file(engine)
+    current = read_file(path)
+    backup_path = backup(path)
+    try:
+        if engine == "suricata":
+            lines = suricata_lines(current)
+            idx = find_suricata_line(lines, rule_id)
+            if idx is None:
+                # also match a commented-out rule when enabling
+                pat = re.compile(rf"sid:\s*{rule_id}\s*;")
+                idx = next((i for i, l in enumerate(lines) if pat.search(l)), None)
+            if idx is None:
+                fail("set-enabled", "Suricata rule not found", "not_found", 1)
+            line = lines[idx].lstrip()
+            if line.startswith("#"):
+                line = line[1:].lstrip()
+            lines[idx] = line if enabled else f"# {line}"
+            new_text = "\n".join(lines) + "\n"
+            suricata_validate(new_text, "set-enabled")
+            atomic_write(path, new_text)
+            suricata_reload("set-enabled")
+        else:
+            pat = re.compile(rf'(<rule\s+id="{rule_id}")([^>]*?)(/?)>')
+            m = pat.search(current)
+            if not m:
+                fail("set-enabled", "Wazuh rule not found", "not_found", 1)
+            attrs = m.group(2)
+            attrs = re.sub(r'\s*enabled="[^"]*"', "", attrs)
+            if not enabled:
+                attrs += ' enabled="no"'
+            new_text = current[:m.start()] + f"{m.group(1)}{attrs}{m.group(3)}>" + current[m.end():]
+            wazuh_parse(new_text, "set-enabled")
+            atomic_write(path, new_text)
+            try:
+                wazuh_validate_file("set-enabled")
+            except SystemExit:
+                atomic_write(path, current)
+                raise
+            wazuh_restart("set-enabled")
+    except SystemExit:
+        try:
+            atomic_write(path, read_file(backup_path))
+        except OSError:
+            pass
+        raise
+    respond(True, "set-enabled", "Rule enabled state updated and engine reloaded",
+            engine=engine, rule_id=rule_id, enabled=enabled,
+            backup_path=backup_path, file_path=path, exit_code=0)
+
+
+def main():
+    req = read_request()
+    action = req.get("action")
+    if action not in ALLOWED_ACTIONS:
+        fail("unknown", "Unsupported action", "invalid_request", 1)
+    if action == "status":
+        action_status(req)
+    elif action == "list":
+        engine = req.get("engine")
+        if engine not in ENGINES:
+            fail(action, "Unsupported engine", "invalid_engine", 1)
+        action_list(req)
+    elif action == "install":
+        action_install(req)
+    elif action == "rollback":
+        action_rollback(req)
+    elif action == "set-enabled":
+        action_set_enabled(req)
+
+
+if __name__ == "__main__":
+    main()

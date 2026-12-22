@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Javis · Home</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-label="Toggle navigation menu">
+    <a class="brand" href="/">
+      <img class="core-logo" src="/icons/core.svg" alt="" width="32" height="32">
+      <span><strong>Javis</strong><small>Holographic Interface</small></span>
+    </a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="/" class="topnav-link active" aria-current="page"><img class="hud-icon" src="/icons/home.svg" alt="" width="20" height="20">Home</a>
+      <a href="/function/" class="topnav-link"><img class="hud-icon" src="/icons/function.svg" alt="" width="20" height="20">Function</a>
+      <a href="/about/" class="topnav-link"><img class="hud-icon" src="/icons/about.svg" alt="" width="20" height="20">About</a>
+    </nav>
+    <div class="header-actions">
+      <label for="nav-toggle" class="nav-toggle-btn" aria-label="Toggle navigation menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></label>
+      <a href="/login/" class="btn btn-login"><img class="hud-icon" src="/icons/login.svg" alt="" width="20" height="20">Login</a>
+    </div>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="/" class="topnav-link active"><img class="hud-icon" src="/icons/home.svg" alt="" width="20" height="20">Home</a>
+      <a href="/function/" class="topnav-link"><img class="hud-icon" src="/icons/function.svg" alt="" width="20" height="20">Function</a>
+      <a href="/about/" class="topnav-link"><img class="hud-icon" src="/icons/about.svg" alt="" width="20" height="20">About</a>
+      <a href="/login/" class="topnav-link"><img class="hud-icon" src="/icons/login.svg" alt="" width="20" height="20">Login</a>
+    </nav>
+  </header>
+
+  <main class="sms-main">
+    <section class="hero">
+      <div class="hero-core-wrap"><img class="hero-core" src="/icons/core.svg" alt="" width="56" height="56"></div>
+      <div><span class="badge"><img class="hud-icon" src="/icons/core.svg" alt="" width="16" height="16">Lab Interface</span></div>
+      <h1>Meet Javis</h1>
+      <p>A clean holographic command surface for the isolated lab — capabilities, diagnostics and access in one HUD-inspired shell. Every asset loads locally; the interface runs fully offline.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="/function/">Explore Functions</a>
+        <a class="btn btn-secondary" href="/about/">About Javis</a>
+      </div>
+    </section>
+
+    <section class="cap-grid" aria-label="Capabilities">
+      <a class="cap-card" href="/function/">
+        <span class="cap-icon"><img class="hud-icon" src="/icons/wave.svg" alt="" width="30" height="30"></span>
+        <h2>Signal Wave</h2>
+        <p>Concentric telemetry streams rendered as calm, readable signal rings.</p>
+      </a>
+      <a class="cap-card" href="/function/">
+        <span class="cap-icon"><img class="hud-icon" src="/icons/target.svg" alt="" width="30" height="30"></span>
+        <h2>Target Reticle</h2>
+        <p>Precision focus markers that keep the current objective centred.</p>
+      </a>
+      <a class="cap-card" href="/function/">
+        <span class="cap-icon"><img class="hud-icon" src="/icons/orbit.svg" alt="" width="30" height="30"></span>
+        <h2>Orbital Matrix</h2>
+        <p>Interlocking orbits for systems that depend on each other.</p>
+      </a>
+      <a class="cap-card" href="/function/">
+        <span class="cap-icon"><img class="hud-icon" src="/icons/shield.svg" alt="" width="30" height="30"></span>
+        <h2>Shield Ring</h2>
+        <p>A guarded perimeter view for protected lab surfaces.</p>
+      </a>
+      <a class="cap-card" href="/function/">
+        <span class="cap-icon"><img class="hud-icon" src="/icons/neural.svg" alt="" width="30" height="30"></span>
+        <h2>Neural Branch</h2>
+        <p>Branching node maps for routing and correlation logic.</p>
+      </a>
+      <a class="cap-card" href="/function/">
+        <span class="cap-icon"><img class="hud-icon" src="/icons/beacon.svg" alt="" width="30" height="30"></span>
+        <h2>Signal Beacon</h2>
+        <p>Broadcast indicators for alerts leaving the lab boundary.</p>
+      </a>
+    </section>
+  </main>
+
+  <footer class="site-footer">Javis · Lab Interface · Isolated demo — runs fully offline</footer>
+</body>
+</html>

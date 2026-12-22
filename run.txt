@@ -1,0 +1,136 @@
+ADAPT SHIELD - START EVERYTHING
+================================
+Startup order (each step copy-paste ready):
+
+  STEP 1  Ubuntu VM (192.168.1.13) .... Suricata, Nginx, Wazuh services
+  STEP 2  Windows Terminal 0 .......... SSH tunnel for Wazuh ports
+  STEP 3  Windows Terminal 1 .......... FastAPI backend (port 8000)
+  STEP 4  Windows Terminal 2 .......... Next.js dashboard (port 3100)
+
+Prerequisites on Windows: PostgreSQL service running (database
+"automated_incident_response" must exist), Python venv + Node modules
+already installed, backend\.env already configured.
+
+WHY THE TUNNEL (Terminal 0) IS REQUIRED:
+The backend reaches Wazuh at https://localhost:55000 and
+https://127.0.0.1:9200 because the Wazuh certificates on the VM are
+issued for those names only. Nothing listens there on Windows until
+the tunnel forwards them to the VM over SSH. Do NOT "fix" the
+WAZUH_*_URL values to 192.168.1.13 - that fails TLS verification.
+
+
+======================================================================
+STEP 1 - UBUNTU VM  (192.168.1.13) : Suricata, Nginx, Wazuh
+======================================================================
+Run this block in a VM terminal (or an SSH session to the VM).
+It starts the services AND enables them at boot:
+
+sudo systemctl enable --now ssh
+sudo systemctl enable --now nginx
+sudo systemctl enable --now suricata
+sudo systemctl enable --now wazuh-indexer
+sudo systemctl enable --now wazuh-manager
+sudo systemctl enable --now wazuh-dashboard
+
+Wait ~30-60s for the indexer, then verify everything in one go:
+
+for s in ssh nginx suricata wazuh-indexer wazuh-manager wazuh-dashboard; do echo "== $s =="; sudo systemctl is-active $s; done
+ss -lntp 2>/dev/null | grep -E ':(22|80|443|55000|9200|1514|1515)[[:space:]]'
+curl -sk -o /dev/null -w "wazuh-manager 55000: %{http_code}\n" https://127.0.0.1:55000/
+curl -sk -o /dev/null -w "wazuh-indexer 9200 : %{http_code}\n" https://127.0.0.1:9200/
+curl -s -o /dev/null -w "nginx          80 : %{http_code}\n" http://127.0.0.1/
+
+Healthy looks like: every service "active", manager/indexer print
+401 (expected - it means the API is up and asking for auth), nginx 200.
+If suricata fails to start, check:  sudo journalctl -u suricata -n 50
+If wazuh-indexer is still starting, wait and re-run the checks above.
+
+
+======================================================================
+STEP 2 - WINDOWS TERMINAL 0 : Wazuh SSH tunnel (leave running)
+======================================================================
+
+cd C:\Users\Machenike\Desktop\Adapt-Shield\backend
+.\.venv\Scripts\Activate.ps1
+python wazuh_tunnel.py
+
+Expected output:  "Tunnel up: 127.0.0.1:55000 + 127.0.0.1:9200 -> 192.168.1.13"
+It reads UBUNTU_SSH_* from backend\.env and auto-reconnects if the
+SSH session drops. Leave this terminal open.
+
+
+======================================================================
+STEP 3 - WINDOWS TERMINAL 1 : FastAPI backend (leave running)
+======================================================================
+
+$env:WEBSOCKETS_MAX_LINE_LENGTH='262144'; $env:WEBSOCKETS_MAX_NUM_HEADERS='512'
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --h11-max-incomplete-event-size 65536
+
+cd C:\Users\Machenike\Desktop\Adapt-Shield\backend
+.\.venv\Scripts\Activate.ps1
+$env:WEBSOCKETS_MAX_LINE_LENGTH="65536"
+$env:WEBSOCKETS_MAX_NUM_HEADERS="512"
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --h11-max-incomplete-event-size 65536
+
+(The WEBSOCKETS_* vars stop HTTP 431 errors when the browser sends a
+very large cookie header on the WebSocket handshake.)
+Backend health check, in any other terminal:
+
+curl.exe http://127.0.0.1:8000/api/system/health
+
+
+======================================================================
+STEP 4 - WINDOWS TERMINAL 2 : Next.js dashboard (leave running)
+======================================================================
+
+cd C:\Users\Machenike\Desktop\Adapt-Shield\frontend
+npm run build
+npm run start -- -p 3100
+
+Then open:  http://localhost:3100/overview
+Log in with the admin account from backend\.env
+(INITIAL_ADMIN_USERNAME / INITIAL_ADMIN_PASSWORD).
+
+"npm run build" is only needed the first time and after code changes.
+For development with auto-reload instead, use:  npm run dev
+
+
+======================================================================
+VERIFY (Windows, any terminal, after Steps 1-4)
+======================================================================
+
+Test-NetConnection 127.0.0.1 -Port 55000     (tunnel -> Wazuh manager)
+Test-NetConnection 127.0.0.1 -Port 9200      (tunnel -> Wazuh indexer)
+Test-NetConnection 127.0.0.1 -Port 8000      (backend)
+Test-NetConnection 127.0.0.1 -Port 3100      (dashboard)
+curl.exe http://127.0.0.1:8000/api/system/health
+
+All five should succeed/"ok", and http://localhost:3100/system should
+show Wazuh, Ubuntu SSH, UFW, Suricata and Nginx ONLINE.
+
+
+======================================================================
+STOP / RESTART
+======================================================================
+- Windows: Ctrl+C in each of Terminals 0, 1, 2.
+- Ubuntu VM: services keep running on their own (systemd, enabled at
+  boot). To restart one:  sudo systemctl restart <service-name>
+- Port already in use on Windows:
+    netstat -ano | findstr :8000        (then Stop-Process -Id <pid>)
+    netstat -ano | findstr :3100
+
+
+======================================================================
+TROUBLESHOOTING
+======================================================================
+Wazuh shows OFFLINE in System page, in this order:
+  1. VM Step 1 checks pass? (manager/indexer 401, services active)
+  2. Terminal 0 tunnel running and showing "Tunnel up"?
+  3. Test-NetConnection 127.0.0.1 -Port 55000 and -Port 9200 = True?
+  4. If the tunnel log shows repeated drops, just leave it - it
+     auto-reconnects in ~5s; hard-refresh the System page.
+Dashboard loads but data missing: backend (Terminal 1) not running,
+or PostgreSQL Windows service stopped.
+"Reconnecting" in the header: backend down, or browser cookie bloat -
+hard-refresh (Ctrl+F5); the backend startup flags above prevent the
+HTTP 431 handshake failures.

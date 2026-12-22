@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Login · Javis</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-label="Toggle navigation menu">
+    <a class="brand" href="/">
+      <img class="core-logo" src="/icons/core.svg" alt="" width="32" height="32">
+      <span><strong>Javis</strong><small>Holographic Interface</small></span>
+    </a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="/" class="topnav-link"><img class="hud-icon" src="/icons/home.svg" alt="" width="20" height="20">Home</a>
+      <a href="/function/" class="topnav-link"><img class="hud-icon" src="/icons/function.svg" alt="" width="20" height="20">Function</a>
+      <a href="/about/" class="topnav-link"><img class="hud-icon" src="/icons/about.svg" alt="" width="20" height="20">About</a>
+    </nav>
+    <div class="header-actions">
+      <label for="nav-toggle" class="nav-toggle-btn" aria-label="Toggle navigation menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></label>
+      <a href="/login/" class="btn btn-login" aria-current="page"><img class="hud-icon" src="/icons/login.svg" alt="" width="20" height="20">Login</a>
+    </div>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="/" class="topnav-link"><img class="hud-icon" src="/icons/home.svg" alt="" width="20" height="20">Home</a>
+      <a href="/function/" class="topnav-link"><img class="hud-icon" src="/icons/function.svg" alt="" width="20" height="20">Function</a>
+      <a href="/about/" class="topnav-link"><img class="hud-icon" src="/icons/about.svg" alt="" width="20" height="20">About</a>
+      <a href="/login/" class="topnav-link active"><img class="hud-icon" src="/icons/login.svg" alt="" width="20" height="20">Login</a>
+    </nav>
+  </header>
+
+  <main class="sms-main sms-narrow">
+    <div class="card">
+      <div class="topbar"></div>
+      <section class="body">
+        <span class="login-ring"><img class="hud-icon" src="/icons/login.svg" alt="" width="40" height="40"></span>
+        <h2 class="title">Operator Login</h2>
+        <p class="subtitle">Biometric reticle check for the Javis console. This lab build is an interface demo — sign-in is disabled and nothing is sent anywhere.</p>
+        <p class="alert" id="login-msg" hidden></p>
+        <form id="login-form">
+          <div class="field">
+            <label for="username">Username</label>
+            <input id="username" type="text" name="username" autocomplete="username" required>
+          </div>
+          <div class="field">
+            <label for="password">Password</label>
+            <input id="password" type="password" name="password" autocomplete="current-password" required>
+          </div>
+          <button class="btn btn-primary" type="submit"><img class="hud-icon" src="/icons/login.svg" alt="" width="20" height="20">Sign in</button>
+        </form>
+        <p class="note">Demo note: credentials are never transmitted or stored by this page. The form only confirms the interface behaviour locally in your browser.</p>
+        <a class="backlink" href="/">&larr; Back to home</a>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">Javis · Lab Interface · Isolated demo — runs fully offline</footer>
+  <script>
+    document.getElementById("login-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      var msg = document.getElementById("login-msg");
+      msg.textContent = "Demo interface — sign-in is disabled in this lab build.";
+      msg.hidden = false;
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>About · Javis</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <input type="checkbox" id="nav-toggle" class="nav-toggle" aria-label="Toggle navigation menu">
+    <a class="brand" href="/">
+      <img class="core-logo" src="/icons/core.svg" alt="" width="32" height="32">
+      <span><strong>Javis</strong><small>Holographic Interface</small></span>
+    </a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="/" class="topnav-link"><img class="hud-icon" src="/icons/home.svg" alt="" width="20" height="20">Home</a>
+      <a href="/function/" class="topnav-link"><img class="hud-icon" src="/icons/function.svg" alt="" width="20" height="20">Function</a>
+      <a href="/about/" class="topnav-link active" aria-current="page"><img class="hud-icon" src="/icons/about.svg" alt="" width="20" height="20">About</a>
+    </nav>
+    <div class="header-actions">
+      <label for="nav-toggle" class="nav-toggle-btn" aria-label="Toggle navigation menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/></svg></label>
+      <a href="/login/" class="btn btn-login"><img class="hud-icon" src="/icons/login.svg" alt="" width="20" height="20">Login</a>
+    </div>
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <a href="/" class="topnav-link"><img class="hud-icon" src="/icons/home.svg" alt="" width="20" height="20">Home</a>
+      <a href="/function/" class="topnav-link"><img class="hud-icon" src="/icons/function.svg" alt="" width="20" height="20">Function</a>
+      <a href="/about/" class="topnav-link active"><img class="hud-icon" src="/icons/about.svg" alt="" width="20" height="20">About</a>
+      <a href="/login/" class="topnav-link"><img class="hud-icon" src="/icons/login.svg" alt="" width="20" height="20">Login</a>
+    </nav>
+  </header>
+
+  <main class="sms-main">
+    <div class="page-head">
+      <span class="badge"><img class="hud-icon" src="/icons/about.svg" alt="" width="16" height="16">Diagnostics</span>
+      <h1>About Javis</h1>
+      <p>Javis is a HUD-inspired interface shell built for the isolated security lab. It borrows the visual language of holographic command UIs — segmented core rings, reticles and orbital motifs — drawn entirely as local, hand-built SVG.</p>
+    </div>
+
+    <dl class="diag-list">
+      <div class="diag-row"><dt>Interface</dt><dd>Static HTML + CSS, no build step</dd></div>
+      <div class="diag-row"><dt>Icon assets</dt><dd>Local SVG set under /icons/</dd></div>
+      <div class="diag-row"><dt>External requests</dt><dd>None — fully offline</dd></div>
+      <div class="diag-row"><dt>Routes</dt><dd>/ · /function · /login · /about</dd></div>
+      <div class="diag-row"><dt>Network</dt><dd>Isolated lab only</dd></div>
+    </dl>
+
+    <p class="note diag-note">All icons on this site are original inline SVG artwork created for this project — no movie stills, hotlinked images, or third-party CDNs are used.</p>
+  </main>
+
+  <footer class="site-footer">Javis · Lab Interface · Isolated demo — runs fully offline</footer>
+</body>
+</html>

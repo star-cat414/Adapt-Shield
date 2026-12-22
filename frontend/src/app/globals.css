@@ -1,0 +1,258 @@
+/* Adapt Shield design system — modern SOC theme with Light & Dark modes.
+   Light (default): #F5F7FC · #FFFFFF · #E8EDF5 · #1E293B · #64748B
+   Dark:            #0B0F19 · #151C2C · #F1F5F9 · #94A3B8
+   Accents: Primary Blue #4F7DF3 · Light Blue #EAF1FF · Purple #8B7CF6
+   Cyan #22B8CF · Emerald #10B981 · Amber #F59E0B · Red #EF4444 */
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-soc-bg: #F5F7FC;
+  --color-soc-panel: #FFFFFF;
+  --color-soc-raised: #FFFFFF;
+  --color-soc-line: #E8EDF5;
+  --color-soc-line-strong: #CBD5E1;
+  --color-soc-text: #1E293B;
+  --color-soc-muted: #64748B;
+  --color-soc-faint: #94A3B8;
+  --color-soc-accent: #4F7DF3;
+  --color-soc-accent-soft: #EAF1FF;
+  --color-soc-cyan: #22B8CF;
+  --color-soc-green: #10B981;
+  --color-soc-amber: #F59E0B;
+  --color-soc-red: #EF4444;
+  --color-soc-violet: #8B7CF6;
+  --color-soc-light-purple: #F0EDFF;
+
+  --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+/* Dark palette applied when the header toggle adds `dark` to <html>.
+   --color-soc-accent-soft becomes a deep blue so soft backgrounds
+   (active nav, AI panels) stay readable on dark surfaces. */
+.dark {
+  color-scheme: dark;
+  --color-soc-bg: #0B0F19;
+  --color-soc-panel: #151C2C;
+  --color-soc-raised: #1C2536;
+  --color-soc-line: #253146;
+  --color-soc-line-strong: #334155;
+  --color-soc-text: #F1F5F9;
+  --color-soc-muted: #94A3B8;
+  --color-soc-faint: #64748B;
+  --color-soc-accent: #3B82F6;
+  --color-soc-accent-soft: #1E3A5F;
+  --color-soc-cyan: #38BDF8;
+  --color-soc-green: #10B981;
+  --color-soc-amber: #F59E0B;
+  --color-soc-red: #EF4444;
+  --color-soc-violet: #8B7CF6;
+  --color-soc-light-purple: #2A2147;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html {
+  min-height: 100%;
+  background: var(--color-soc-bg);
+  overflow-x: hidden;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  color: var(--color-soc-text);
+  background: var(--color-soc-bg);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+::selection {
+  color: #ffffff;
+  background: var(--color-soc-accent);
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-soc-line-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--color-soc-line-strong);
+}
+
+@layer components {
+  .soc-panel {
+    border: 1px solid var(--color-soc-line);
+    border-radius: 12px;
+    background: var(--color-soc-panel);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+
+  .dark .soc-panel {
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  }
+
+  /* Light-mode sidebar rail: light slate rail scoped to the sidebar subtree.
+     Token-based classes inside .soc-rail resolve against these values, so
+     the rail separates from the white canvas by tint + border. Dark mode
+     (html.dark) is unaffected and keeps the normal panel tokens. */
+  html:not(.dark) .soc-rail {
+    --color-soc-panel: #F1F5F9;
+    --color-soc-raised: #FFFFFF;
+    --color-soc-line: #E2E8F0;
+    --color-soc-line-strong: #CBD5E1;
+    --color-soc-text: #1E293B;
+    --color-soc-muted: #334155;
+    --color-soc-faint: #94A3B8;
+    --color-soc-accent: #2563EB;
+    --color-soc-accent-soft: #EFF6FF;
+  }
+
+  /* Code / raw-log panels stay dark in both themes for readability. */
+  .soc-code {
+    border: 1px solid #253146;
+    background: #0B0F19;
+    color: #E2E8F0;
+  }
+
+  .soc-kicker {
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--color-soc-accent);
+  }
+
+  .soc-grid-glow {
+    position: relative;
+  }
+
+  .soc-card-hover {
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .soc-card-hover:hover {
+    border-color: var(--color-soc-line-strong);
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  }
+
+  .dark .soc-card-hover:hover {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+
+  .soc-gradient-text {
+    color: var(--color-soc-text);
+  }
+}
+
+@keyframes soc-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+.status-pulse {
+  animation: soc-pulse 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-pulse {
+    animation: none;
+  }
+  body {
+    transition: none;
+  }
+  .soc-card-hover {
+    transition: none;
+  }
+}
+
+/* Shared button system: consistent height/padding, flat colors, subtle hover.
+   Variants: primary (blue) · secure (blue) · success (emerald) ·
+   warning (orange) · danger (red) · secondary (elevated). */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 2.25rem;
+  padding: 0 0.875rem;
+  border-radius: 0.5rem;
+  border: 1px solid transparent;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.btn:hover:not(:disabled) {
+  filter: brightness(1.12);
+}
+.btn:active:not(:disabled) {
+  filter: brightness(0.95);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--color-soc-accent);
+  outline-offset: 2px;
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.btn-primary { background: var(--color-soc-accent); color: #fff; }
+.btn-secure { background: var(--color-soc-accent); color: #fff; }
+.btn-success { background: var(--color-soc-green); color: #fff; }
+.btn-warning { background: var(--color-soc-amber); color: #fff; }
+.btn-danger { background: var(--color-soc-red); color: #fff; }
+.btn-secondary {
+  background: var(--color-soc-raised);
+  border-color: var(--color-soc-line-strong);
+  color: var(--color-soc-text);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-soc-raised) 86%, var(--color-soc-text) 14%);
+  filter: none;
+}
+
+/* Filled card backgrounds (legacy specialist pages). */
+.card-fill-blue { background-color: #1d4ed8; }
+.card-fill-violet { background-color: #1d4ed8; }
+.card-fill-red { background-color: #b91c1c; }
+.card-fill-orange { background-color: #c2410c; }
+.card-fill-amber { background-color: #b45309; }
+.card-fill-cyan { background-color: #0e7490; }
+.card-fill-green { background-color: #047857; }

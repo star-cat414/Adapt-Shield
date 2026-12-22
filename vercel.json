@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "installCommand": "cd automated-incident-response/frontend && npm install",
+  "buildCommand": "cd automated-incident-response/frontend && npm run build",
+  "outputDirectory": "automated-incident-response/frontend/.next",
+  "functions": {
+    "automated-incident-response/frontend/src/app/api/**/*.ts": {
+      "maxDuration": 60
+    }
+  }
+}

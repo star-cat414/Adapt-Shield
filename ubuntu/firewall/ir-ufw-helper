@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+import json
+import sys
+import os
+import subprocess
+import ipaddress
+import datetime
+import re
+from typing import Any
+
+CONFIG_PATH = "/etc/ir-ufw-helper/config.json"
+LOG_PATH = "/var/log/ir-ufw-helper.log"
+UFW = "/usr/sbin/ufw"
+COMMENT = "ir-ufw-helper"
+ALLOWED_ACTIONS = {"status", "block", "unblock"}
+MAX_INPUT = 4096
+UFW_TIMEOUT = 10
+
+
+def ts() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def log(action: str, ip: str | None, ok: bool, msg: str) -> None:
+    # Log metadata only (no secrets, no raw stdin).
+    safe_msg = str(msg).replace("\n", " ")[:300]
+    line = f"{ts()} action={action} ip={ip} success={ok} msg={safe_msg}\n"
+    try:
+        fd = os.open(LOG_PATH, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def respond(success: bool, action: str, ip: str | None, message: str, error: str | None = None,
+            dry_run: bool = False, exit_code: int = 0) -> None:
+    out = {
+        "success": bool(success),
+        "action": action,
+        "ip": ip,
+        "message": message,
+        "error": error,
+        "dry_run": bool(dry_run),
+    }
+    sys.stdout.write(json.dumps(out, ensure_ascii=False))
+    sys.stdout.flush()
+    raise SystemExit(exit_code)
+
+
+def fail(action: str, ip: str | None, message: str, error: str = "validation_error",
+         code: int = 1, dry_run: bool = False) -> None:
+    log(action, ip, False, f"{error}:{message}")
+    respond(False, action, ip, message, error, dry_run=dry_run, exit_code=code)
+
+
+def load_config() -> dict[str, Any]:
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception as e:
+        fail("unknown", None, "Configuration unavailable", f"config_error:{type(e).__name__}", 2)
+    if not isinstance(cfg, dict):
+        fail("unknown", None, "Invalid configuration format", "config_error", 2)
+    for k in ("protected_ips", "allowlisted_ips"):
+        if k not in cfg or not isinstance(cfg[k], list):
+            fail("unknown", None, f"Invalid config: missing/invalid {k}", "config_error", 2)
+    if "dry_run" in cfg and not isinstance(cfg["dry_run"], bool):
+        fail("unknown", None, "Invalid config: dry_run must be boolean", "config_error", 2)
+    return cfg
+
+
+def parse_ip(value: Any, action: str, dry_run: bool) -> ipaddress._IPAddressBase:
+    if not isinstance(value, str) or not value.strip() or len(value) > 64:
+        fail(action, None, "IP must be a non-empty string", "invalid_ip", 1, dry_run)
+    raw = value.strip()
+    try:
+        ip = ipaddress.ip_address(raw)  # validates IPv4/IPv6
+    except ValueError:
+        fail(action, raw, "Invalid IPv4/IPv6 address", "invalid_ip", 1, dry_run)
+    # Reject invalid/special types per requirements. Private IPs are allowed (Kali lab).
+    if ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_link_local:
+        fail(action, str(ip), "IP type not permitted (unspecified/multicast/loopback/link-local)", "ip_not_permitted", 1, dry_run)
+    return ip
+
+
+def normalize_ip_list(items: list[Any], name: str, action: str, dry_run: bool) -> set[str]:
+    out: set[str] = set()
+    for item in items:
+        if not isinstance(item, str):
+            fail(action, None, f"Invalid {name} entry type", "config_error", 2, dry_run)
+        try:
+            out.add(str(ipaddress.ip_address(item.strip())))
+        except ValueError:
+            fail(action, None, f"Invalid IP in {name}", "config_error", 2, dry_run)
+    return out
+
+
+def run_ufw(args: list[str]) -> tuple[int, str, str]:
+    # Fixed argument arrays only; never shell=True; never untrusted shell text.
+    if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+        return 1, "", "invalid ufw args"
+    cmd = [UFW] + args
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, shell=False, check=False, timeout=UFW_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return 124, "", "ufw_timeout"
+    except Exception as e:
+        return 1, "", f"exec_error:{type(e).__name__}"
+    return p.returncode, (p.stdout or ""), (p.stderr or "")
+
+
+def get_status_text(action: str, ip: str | None, dry_run: bool) -> str:
+    rc, out, err = run_ufw(["status", "numbered"])
+    if rc != 0:
+        rc2, out2, err2 = run_ufw(["status"])
+        if rc2 != 0:
+            msg = (err.strip() or out.strip() or err2.strip() or out2.strip() or "ufw status failed")
+            fail(action, ip, "Failed to read UFW status", f"ufw_error:{msg[:200]}", 3, dry_run)
+        return out2
+    # Append the verbose default-policy line (e.g.
+    # "Default: deny (incoming), allow (outgoing), disabled (routed)") so the
+    # control plane can report real policies. Best-effort only: a verbose
+    # failure must never break status/block/unblock flows.
+    rcv, outv, _errv = run_ufw(["status", "verbose"])
+    if rcv == 0:
+        for line in outv.splitlines():
+            if line.strip().startswith("Default:"):
+                return out.rstrip() + "\n" + line.strip() + "\n"
+    return out
+
+
+def find_project_deny_rule(status_text: str, ip: str) -> int | None:
+    # Only match rules created/managed by this project (have our comment marker).
+    # Example numbered line:
+    # [ 1] Anywhere                   DENY IN     192.168.56.105             # ir-ufw-helper
+    ip_re = re.escape(ip)
+    for line in status_text.splitlines():
+        m = re.match(r"^\[\s*(\d+)\]\s+(.*)$", line)
+        if not m:
+            continue
+        num = int(m.group(1))
+        body = m.group(2)
+        if not re.search(r"\bDENY\b", body, re.IGNORECASE):
+            continue
+        if COMMENT not in body:
+            continue
+        if re.search(rf"(^|[^\w:]){ip_re}([^\w:]|$)", body):
+            return num
+    return None
+
+
+def main() -> None:
+    try:
+        raw = sys.stdin.read(MAX_INPUT + 1)
+    except Exception:
+        fail("unknown", None, "Failed to read input", "input_error", 1)
+
+    if len(raw) > MAX_INPUT:
+        fail("unknown", None, "Input too large", "input_error", 1)
+    if not raw.strip():
+        fail("unknown", None, "JSON input required", "invalid_json", 1)
+
+    try:
+        req = json.loads(raw)
+    except Exception:
+        fail("unknown", None, "Invalid JSON input", "invalid_json", 1)
+    if not isinstance(req, dict):
+        fail("unknown", None, "JSON object required", "invalid_json", 1)
+
+    action = req.get("action")
+    ip_field = req.get("ip") if isinstance(req.get("ip"), str) else None
+    if action not in ALLOWED_ACTIONS:
+        fail("unknown", ip_field, "Unsupported action", "invalid_action", 1)
+
+    allowed_keys = {"action"} if action == "status" else {"action", "ip"}
+    if set(req.keys()) - allowed_keys:
+        fail(action, ip_field, "Unexpected input field(s)", "invalid_input", 1)
+
+    cfg = load_config()
+    dry_run = bool(cfg.get("dry_run", True))  # DRY_RUN by default
+    protected = normalize_ip_list(cfg.get("protected_ips", []), "protected_ips", action, dry_run)
+    allowlist = normalize_ip_list(cfg.get("allowlisted_ips", []), "allowlisted_ips", action, dry_run)
+    if not protected:
+        fail(action, None, "Protected IP list is empty; refusing to operate", "config_error", 2, dry_run)
+
+    if action == "status":
+        status_text = get_status_text(action, None, dry_run)
+        log(action, None, True, "status_ok")
+        respond(True, action, None, status_text.strip(), None, dry_run=dry_run, exit_code=0)
+
+    ip_obj = parse_ip(req.get("ip"), action, dry_run)
+    ip = str(ip_obj)
+
+    if ip in protected:
+        fail(action, ip, "Refusing to operate on protected management IP", "protected_ip", 1, dry_run)
+    # Empty allowlist means: any non-protected IP may be operated on.
+    # A non-empty allowlist restricts operations to explicitly listed IPs only.
+    if allowlist and ip not in allowlist:
+        fail(action, ip, "IP is not in explicit allowlist", "not_allowlisted", 1, dry_run)
+
+    status_text = get_status_text(action, ip, dry_run)
+    existing_rule_num = find_project_deny_rule(status_text, ip)
+
+    if action == "block":
+        if existing_rule_num is not None:
+            log(action, ip, True, f"already_blocked rule={existing_rule_num}")
+            respond(True, action, ip, "IP is already blocked by project rule (idempotent)", None, dry_run=dry_run, exit_code=0)
+        if dry_run:
+            log(action, ip, True, "dry_run_block")
+            respond(True, action, ip, "DRY_RUN enabled: block validated; no firewall change applied", None, dry_run=True, exit_code=0)
+        # Fixed argv only; validated IP only; project comment included.
+        rc, out, err = run_ufw(["--force", "insert", "1", "deny", "from", ip, "to", "any", "comment", COMMENT])
+        if rc != 0:
+            msg = (err.strip() or out.strip() or "ufw deny failed")[:200]
+            log(action, ip, False, msg)
+            respond(False, action, ip, "Failed to block IP", f"ufw_error:{msg}", dry_run=dry_run, exit_code=3)
+        log(action, ip, True, "blocked")
+        respond(True, action, ip, "IP blocked successfully (project-managed rule)", None, dry_run=dry_run, exit_code=0)
+
+    if action == "unblock":
+        if existing_rule_num is None:
+            log(action, ip, True, "already_unblocked")
+            respond(True, action, ip, "No project-managed block rule found (idempotent)", None, dry_run=dry_run, exit_code=0)
+        if dry_run:
+            log(action, ip, True, f"dry_run_unblock rule={existing_rule_num}")
+            respond(True, action, ip, f"DRY_RUN enabled: unblock validated for project rule [{existing_rule_num}]; no firewall change applied", None, dry_run=True, exit_code=0)
+        # Delete by rule number only after confirming it is a project-managed deny rule for this IP.
+        rc, out, err = run_ufw(["--force", "delete", str(existing_rule_num)])
+        if rc != 0:
+            msg = (err.strip() or out.strip() or "ufw delete failed")[:200]
+            log(action, ip, False, msg)
+            respond(False, action, ip, "Failed to unblock IP", f"ufw_error:{msg}", dry_run=dry_run, exit_code=3)
+        log(action, ip, True, f"unblocked rule={existing_rule_num}")
+        respond(True, action, ip, "Project-managed IP block rule removed successfully", None, dry_run=dry_run, exit_code=0)
+
+    fail(action, ip, "Unhandled action state", "internal_error", 99, dry_run)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:
+        log("unknown", None, False, type(e).__name__)
+        respond(False, "unknown", None, "Unhandled error", "internal_error", dry_run=False, exit_code=99)

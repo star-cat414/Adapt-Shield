@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Javis holographic core">
+  <path d="M28.7 6.6 A18 18 0 0 1 41.4 19.3" stroke="#0891B2"/>
+  <path d="M41.4 28.7 A18 18 0 0 1 28.7 41.4" stroke="#6366F1"/>
+  <path d="M19.3 41.4 A18 18 0 0 1 6.6 28.7" stroke="#6366F1"/>
+  <path d="M6.6 19.3 A18 18 0 0 1 19.3 6.6" stroke="#D97706"/>
+  <circle cx="24" cy="24" r="11" stroke="#0891B2" stroke-dasharray="4 3.5"/>
+  <circle cx="24" cy="24" r="6.5" stroke="#6366F1" stroke-width="2.5"/>
+  <circle cx="24" cy="24" r="2.6" fill="#D97706" stroke="none"/>
+</svg>

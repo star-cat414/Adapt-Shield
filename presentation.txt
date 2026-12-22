@@ -1,0 +1,295 @@
+ADAPT SHIELD — PROJECT PRESENTATION
+Automated Incident Response System for Network and Web Security Monitoring
+13 slides: copy each slide's title + bullets into PowerPoint/Canva/Google Slides.
+Replace the [bracketed] placeholders with your details before presenting.
+
+
+======================================================================
+SLIDE 1 — TITLE PAGE
+======================================================================
+
+ADAPT SHIELD
+
+Automated Incident Response System
+for Network and Web Security Monitoring — a SOC Management Platform
+
+Final Year Project Presentation
+[Your Name] · [Team Members] · [University / Department]
+[Date]
+
+Tagline: Detect the attack. Correlate the incident. Approve the response.
+
+[Visual: dark SOC dashboard screenshot as full-bleed background]
+
+
+======================================================================
+SLIDE 2 — THE PROBLEM
+======================================================================
+
+Security teams are drowning in alerts, not insights
+
+- SOC analysts manually watch logs from many tools — slow and error-prone
+- Raw IDS/WAF alerts arrive unfiltered: alert fatigue, missed real attacks
+- Response is manual: check IP → decide → log into server → edit firewall
+  (minutes lost while an attack is still running)
+- No single pane of glass linking network events, web attacks and actions
+- Powerful response automation without safeguards is dangerous
+
+Our question: can monitoring, detection and response be automated —
+while keeping a human approves every real action?
+
+[Visual: overloaded alert list vs. one clean dashboard]
+
+
+======================================================================
+SLIDE 3 — PROJECT OBJECTIVES
+======================================================================
+
+What Adapt Shield sets out to do
+
+1. Monitor — collect network (Suricata) and web (Nginx) security events
+   from an Ubuntu server in real time
+2. Detect — ingest, normalise and deduplicate Wazuh alerts into one
+   searchable store (PostgreSQL)
+3. Correlate — group alert bursts into incidents automatically
+4. Decide — evaluate declarative policies against every new alert
+5. Respond safely — block/unblock attackers through a restricted firewall
+   helper, dry-run by default, admin approval before anything real
+6. Prove it — simulate authorised attacks from Kali and watch the full
+   pipeline react live in the dashboard
+
+Scope boundary: isolated lab only — Windows control plane, Ubuntu security
+server, Kali attack VM. Nothing internet-exposed.
+
+[Visual: 6 numbered objective cards]
+
+
+======================================================================
+SLIDE 4 — SYSTEM ARCHITECTURE
+======================================================================
+
+Three machines, one control plane
+
+Attacker side:
+  Kali Linux VM ── authorised probes (ping / nmap / nikto / hydra)
+        │
+        ▼
+Ubuntu Server VM (192.168.1.13)
+  Nginx serving Javis UI :8080 · Suricata IDS · Wazuh Manager/Indexer
+  UFW firewall (restricted helpers only) · Wazuh agent forwards events
+        │  SSH tunnel: Wazuh 55000/9200 → Windows loopback
+        ▼
+Windows host — the control plane
+  FastAPI backend :8000  ← the ONLY component holding infrastructure keys
+  PostgreSQL · WebSocket hub (live events)
+  Next.js console :3100 ← browser talks ONLY to Next.js/BFF
+
+Security rule: the browser never touches PostgreSQL, Wazuh or SSH directly.
+
+[Visual: this diagram drawn with boxes and arrows]
+
+
+======================================================================
+SLIDE 5 — TECHNOLOGY STACK
+======================================================================
+
+Modern, typed, no-framework-bloat choices
+
+Backend     Python 3.14 · FastAPI · Pydantic Settings · SQLAlchemy 2.x
+Auth        PyJWT (HS256) · Argon2 passwords · HttpOnly cookie + CSRF
+Database    PostgreSQL 18 · Alembic migrations · JSONB raw alerts
+Frontend    Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS
+Realtime    WebSocket hub — /ws/security-events (cookie-auth, heartbeat)
+Detection   Wazuh Manager :55000 / Indexer :9200 · Suricata · Nginx logs
+Response    Ubuntu UFW via allow-listed SSH helper (no arbitrary shell)
+Testing     Kali forced-command runner (ping/nmap/nikto/hydra)
+Target web  Javis HUD web UI on Ubuntu (:8080) — static HTML/CSS, local SVG
+            icons, 4 routes (/, /function, /login, /about), fully offline
+
+Docker is deliberately not used — bare-metal lab realism.
+
+[Visual: stack table with one icon per row]
+
+
+======================================================================
+SLIDE 6 — HOW AN ATTACK FLOWS THROUGH THE SYSTEM
+======================================================================
+
+From probe to dashboard in seconds
+
+1. Kali probes the Javis web UI (port scan, web scan, directory enumeration)
+2. Suricata/Nginx logs the event → Wazuh agent forwards it
+3. Wazuh Manager rules assign severity → Indexer stores the document
+4. Backend syncs from Indexer (manual anytime; scheduler off by default):
+   validate → normalise → deduplicate (unique wazuh_alert_id,
+   original JSON preserved in PostgreSQL)
+5. Alert published instantly over WebSocket to the SOC dashboard
+6. Burst correlation groups related alerts into a single Incident
+7. Policy engine records an approve/reject decision for the incident
+8. (Only with approval) restricted helper blocks the IP in UFW
+
+Every step is audit-logged. No step executes without its safety gate.
+
+[Visual: horizontal 8-step pipeline with Kali → dashboard icons]
+
+
+======================================================================
+SLIDE 7 — KEY FEATURES: LIVE MONITORING CONSOLE
+======================================================================
+
+One dashboard for network + web security
+
+- Overview: severity/trend charts, event counts, blocking activity
+- Network Monitoring: live interface rates, top talkers, protocol
+  distribution, paginated Suricata events, CSV export
+- Web Monitoring: attacks on the monitored Javis web application (Nginx logs)
+- Realtime stream: WebSocket pushes new alerts & latency measurements —
+  no page refresh, with reconnect backoff and heartbeat diagnostics
+- Infrastructure health: real probes of API, database, WebSocket hub,
+  Ubuntu SSH/UFW, Wazuh Manager/Indexer, Suricata/Nginx telemetry
+- Response-time monitoring: ICMP/HTTP latency probes per target
+
+Consolidated sidebar (Monitoring · Response · Operations): Overview,
+Alerts, Entities, Rule Approvals, Wazuh, Audit Logs, System — specialist
+pages (firewall, policies, whitelist, threat-intel, reports, tools…)
+stay reachable at their URLs under their owning section.
+
+[Visual: dashboard screenshots — Overview, Network, Web Monitoring]
+
+
+======================================================================
+SLIDE 8 — KEY FEATURES: INCIDENTS, POLICIES & SAFE RESPONSE
+======================================================================
+
+Automation that records decisions before it acts
+
+- Incidents: lifecycle (open → investigating → resolved), linked alerts,
+  assignment, notes/evidence timeline, audit trail
+- Policy engine: declarative thresholds (rule level, source IP, severity…)
+  with priority + cooldown — decision-only, never executes by itself
+- Response engine modes: dry_run (default) → approval_required → auto_block
+  · the system starts in dry-run; real blocking needs explicit enablement
+- Firewall helper: key-only SSH to an allow-listed command interface —
+  argv arrays + pinned host keys, never arbitrary shell access
+- Protected IPs/CIDRs can NEVER be blocked, even in auto mode
+- Blocks expire automatically; every action lands in the audit log
+
+Human-in-the-loop by design: the machine proposes, the admin disposes.
+
+[Visual: incident detail + approval dialog screenshot]
+
+
+======================================================================
+SLIDE 9 — KEY FEATURES: SECURITY TESTING & AI INTELLIGENCE
+======================================================================
+
+Test the defenses, then improve them — safely
+
+Security Testing Center
+- Queued ping / nmap / nikto / hydra jobs executed ON Kali via a
+  forced-command runner (allow-list enforced in API *and* runner)
+- Hydra for authorised credential-strength tests only: ≤10 predefined
+  passwords, held in memory only — never stored; full history in PostgreSQL
+
+AI Attack Intelligence
+- Deterministic pattern discovery over stored alerts (optional LLM only
+  enriches prose — rule content always comes from validated templates)
+- Generates Suricata/Wazuh rule recommendations → syntax/safety checks →
+  admin approval → install via restricted helper → verify → rollback path
+
+Plus: IP investigation, VirusTotal reputation, analyst whitelist,
+Telegram alerts for critical/high events (deduplicated).
+
+[Visual: scan job running + rule recommendation approval flow]
+
+
+======================================================================
+SLIDE 10 — SECURITY DESIGN
+======================================================================
+
+Fail closed, least privilege, secrets stay server-side
+
+- Credentials live only in the git-ignored backend .env — never in code,
+  frontend env vars, logs, API responses or commit history
+- Frontend holds no JWT in browser storage: HttpOnly cookie via the
+  Next.js BFF; CSRF double-submit on unsafe cookie-authenticated requests
+- RBAC enforced server-side against PostgreSQL roles (Admin / Operator /
+  Analyst / Viewer) — never trust client-supplied permissions
+- Wazuh TLS verified by default (CA bundle); production rejects
+  verification-off or non-HTTPS upstreams; queries are structured DSL,
+  never string-concatenated
+- CORS allow-listed (no wildcards); errors never leak SQL, stack traces
+  or connection strings; passwords hashed with Argon2 (12+ char policy)
+- No arbitrary shell anywhere — every remote action is an allow-listed
+  helper command with pinned SSH host keys and restricted sudoers
+
+[Visual: shield icons — one per bullet, or a lock over the architecture]
+
+
+======================================================================
+SLIDE 11 — DEVELOPMENT JOURNEY (PHASES 1–23)
+======================================================================
+
+Built in verified, safety-first increments
+
+Foundation   1–3   Skeletons+settings → PostgreSQL schema/Alembic → Auth/RBAC
+Detection    4–5   Wazuh Manager/Indexer clients → alert ingestion pipeline
+Operations   6–9   Incidents → policy engine → firewall helper → response engine
+Console      10–13 SOC dashboard → investigation/threat-intel → reports → notifications
+Assurance    14–16 Security testing → continuous Wazuh sync (opt-in) → workflow completion
+              (VirusTotal, Telegram, correlation — all live-verified)
+Intelligence 17–23 AI rule recommendations → scan jobs → latency monitoring →
+              adaptive detection rules with versioning + rollback
+
+Quality gates at every phase:
+- Backend pytest suite (mocked Wazuh/SSH — no live infra needed to test)
+- Frontend lint + typecheck + production build
+- Live lab verification: real Kali attacks, real Wazuh ingestion, real
+  WebSocket flow — screenshots in docs/phase-16-verification-report.md
+
+[Visual: horizontal timeline with the 6 milestone bands]
+
+
+======================================================================
+SLIDE 12 — LIVE DEMO FLOW, LIMITATIONS & FUTURE WORK
+======================================================================
+
+Demo (2 minutes, all authorised lab traffic)
+
+1. From Kali: nmap + nikto + gobuster against Javis on :8080
+2. Watch alerts stream into the dashboard; burst becomes one Incident
+3. Policy decision appears → approve → UFW block recorded (dry-run shown)
+4. Security Testing Center: queue a Kali scan job from the UI itself
+
+Honest limitations today
+- Top-talkers/protocol stats are event-based (no per-IP byte accounting)
+- Web detection relies on Wazuh decoders + Suricata HTTP rules (no ModSecurity)
+- Scheduled sync is single-worker by design (off by default); LLM
+  enrichment depends on an external provider — core detection needs none
+- Lab IPs are DHCP-managed — reservations recommended
+
+Future work: ModSecurity/CRS on Nginx · per-IP byte telemetry ·
+multi-worker sync lock · automated Javis-target detection rules
+
+[Visual: demo photo/screenshot sequence + limitations icons]
+
+
+======================================================================
+SLIDE 13 — THANK YOU
+======================================================================
+
+THANK YOU
+
+Adapt Shield — Automated Incident Response System
+
+Questions & discussion welcome
+
+[Your Name] · [Team Members]
+[University / Department] · [Email / GitHub]
+
+Repository: backend/ (FastAPI) · frontend/ (Next.js) · ubuntu/ (lab targets)
+Docs: architecture, Wazuh integration, response workflow, testing plan
+
+Detect. Correlate. Respond — with a human in control.
+
+[Visual: project logo / dashboard hero shot, "Thank You" big type]

@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Restricted read-only Ubuntu host-metrics helper.
+
+Installed as /usr/local/sbin/ir-host-metrics and reachable ONLY through the
+dedicated `ir-metrics` SSH user whose authorized_keys entry forces this
+exact command. It takes no arguments and ignores stdin; any SSH client
+command is discarded by sshd in favour of the forced command.
+
+Output: exactly one JSON object on stdout. Exit 0 on success, 1 on failure.
+Reads only world-readable kernel counters (/proc/stat, /proc/meminfo,
+/proc/uptime, /proc/net/dev, /proc/net/route, /sys/class/net/*) and
+statvfs("/") - no sudo, no shell, no writes, no user input anywhere.
+"""
+
+import json
+import os
+import re
+import socket
+import sys
+import time
+from datetime import datetime, timezone
+
+
+def _cpu_times():
+    with open("/proc/stat", encoding="utf-8") as fh:
+        for line in fh:
+            if line.startswith("cpu "):
+                values = [int(v) for v in line.split()[1:]]
+                total = sum(values)
+                idle = values[3] + (values[4] if len(values) > 4 else 0)
+                return total, idle
+    raise ValueError("cpu line not found in /proc/stat")
+
+
+def cpu_percent(sample_seconds: float = 0.5):
+    total1, idle1 = _cpu_times()
+    time.sleep(sample_seconds)
+    total2, idle2 = _cpu_times()
+    total_delta = total2 - total1
+    idle_delta = idle2 - idle1
+    if total_delta <= 0:
+        return 0.0
+    return round(max(0.0, min(100.0, (1.0 - idle_delta / total_delta) * 100.0)), 1)
+
+
+def memory_info():
+    info = {}
+    with open("/proc/meminfo", encoding="utf-8") as fh:
+        for line in fh:
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] in ("MemTotal:", "MemAvailable:"):
+                info[parts[0]] = int(parts[1]) * 1024
+    total = info.get("MemTotal:", 0)
+    available = info.get("MemAvailable:", 0)
+    used = max(total - available, 0)
+    percent = round((used / total) * 100.0, 1) if total > 0 else 0.0
+    return {
+        "total_bytes": total,
+        "used_bytes": used,
+        "available_bytes": available,
+        "percent": percent,
+    }
+
+
+def disk_info(path: str = "/"):
+    usage = os.statvfs(path)
+    total = usage.f_blocks * usage.f_frsize
+    available = usage.f_bavail * usage.f_frsize
+    used = max(total - available, 0)
+    percent = round((used / total) * 100.0, 1) if total > 0 else 0.0
+    return {
+        "path": path,
+        "total_bytes": total,
+        "used_bytes": used,
+        "available_bytes": available,
+        "percent": percent,
+    }
+
+
+def uptime_seconds():
+    with open("/proc/uptime", encoding="utf-8") as fh:
+        return float(fh.read().split()[0])
+
+
+def _default_interface():
+    try:
+        with open("/proc/net/route", encoding="utf-8") as fh:
+            next(fh, None)
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == "00000000":
+                    return parts[0]
+    except Exception:  # noqa: BLE001 - fall through to interface scan
+        pass
+    try:
+        for name in sorted(os.listdir("/sys/class/net")):
+            if name == "lo":
+                continue
+            try:
+                with open(f"/sys/class/net/{name}/operstate", encoding="utf-8") as fh:
+                    if fh.read().strip() == "up":
+                        return name
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def network_info():
+    iface = _default_interface()
+    result = {
+        "interface": iface,
+        "rx_bytes": None,
+        "tx_bytes": None,
+        "speed_mbps": None,
+    }
+    if not iface:
+        return result
+    try:
+        with open("/proc/net/dev", encoding="utf-8") as fh:
+            next(fh, None)
+            next(fh, None)
+            for line in fh:
+                name, _, rest = line.partition(":")
+                if name.strip() == iface:
+                    fields = rest.split()
+                    result["rx_bytes"] = int(fields[0])
+                    result["tx_bytes"] = int(fields[8])
+                    break
+    except Exception:  # noqa: BLE001 - counters stay null on failure
+        pass
+    try:
+        with open(f"/sys/class/net/{iface}/speed", encoding="utf-8") as fh:
+            speed = int(fh.read().strip())
+            result["speed_mbps"] = speed if speed > 0 else None
+    except Exception:  # noqa: BLE001
+        pass
+    return result
+
+
+def _dev_counters():
+    counters = {}
+    try:
+        with open("/proc/net/dev", encoding="utf-8") as fh:
+            next(fh, None)
+            next(fh, None)
+            for line in fh:
+                name, _, rest = line.partition(":")
+                fields = rest.split()
+                if len(fields) >= 16:
+                    try:
+                        counters[name.strip()] = {
+                            "rx_bytes": int(fields[0]), "rx_packets": int(fields[1]),
+                            "rx_errors": int(fields[2]), "rx_dropped": int(fields[3]),
+                            "tx_bytes": int(fields[8]), "tx_packets": int(fields[9]),
+                            "tx_errors": int(fields[10]), "tx_dropped": int(fields[11]),
+                        }
+                    except ValueError:
+                        continue
+    except Exception:  # noqa: BLE001
+        pass
+    return counters
+
+
+def _iface_ipv4(name):
+    try:
+        import fcntl
+        import struct
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        packed = struct.pack("256s", name[:15].encode())
+        res = fcntl.ioctl(sock.fileno(), 0x8915, packed)
+        return socket.inet_ntoa(res[20:24])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def interfaces_info():
+    counters = _dev_counters()
+    out = []
+    try:
+        names = sorted(os.listdir("/sys/class/net"))
+    except Exception:  # noqa: BLE001
+        return out
+    for name in names:
+        base = f"/sys/class/net/{name}"
+
+        def _read(fn, _base=base):
+            try:
+                with open(os.path.join(_base, fn), encoding="utf-8") as fh:
+                    return fh.read().strip()
+            except Exception:  # noqa: BLE001
+                return None
+
+        try:
+            speed = int(_read("speed") or "")
+            speed = speed if speed > 0 else None
+        except ValueError:
+            speed = None
+        try:
+            mtu = int(_read("mtu") or "")
+        except ValueError:
+            mtu = None
+        entry = {
+            "name": name,
+            "mac": _read("address"),
+            "mtu": mtu,
+            "operstate": _read("operstate"),
+            "speed_mbps": speed,
+            "ipv4": _iface_ipv4(name),
+        }
+        entry.update(counters.get(name, {}))
+        out.append(entry)
+    return out
+
+
+_TCP_STATES = {
+    "01": "ESTABLISHED", "02": "SYN-SENT", "03": "SYN-RECEIVED", "04": "FIN-WAIT-1",
+    "05": "FIN-WAIT-2", "06": "TIME-WAIT", "07": "CLOSE", "08": "CLOSE-WAIT",
+    "09": "LAST-ACK", "0A": "LISTEN", "0B": "CLOSING",
+}
+
+
+def _decode_ip(hexip, v6=False):
+    if not v6:
+        return socket.inet_ntoa(bytes.fromhex(hexip)[::-1])
+    words = [bytes.fromhex(hexip[i:i + 8])[::-1] for i in range(0, 32, 8)]
+    return socket.inet_ntop(socket.AF_INET6, b"".join(words))
+
+
+def _proc_inodes():
+    result = {}
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except Exception:  # noqa: BLE001
+        return result
+    for pid in pids[:500]:
+        fd_dir = f"/proc/{pid}/fd"
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
+                comm = fh.read().strip()[:64]
+            fds = os.listdir(fd_dir)
+        except Exception:  # noqa: BLE001 - other users' processes stay invisible
+            continue
+        for fd in fds:
+            try:
+                link = os.readlink(os.path.join(fd_dir, fd))
+            except Exception:  # noqa: BLE001
+                continue
+            match = re.match(r"socket:\[(\d+)\]", link)
+            if match:
+                result[match.group(1)] = comm
+    return result
+
+
+def connections_info(limit=300):
+    inodes = _proc_inodes()
+    rows = []
+    for path, proto, v6 in (
+        ("/proc/net/tcp", "TCP", False), ("/proc/net/tcp6", "TCP", True),
+        ("/proc/net/udp", "UDP", False), ("/proc/net/udp6", "UDP", True),
+    ):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()[1:]
+        except Exception:  # noqa: BLE001
+            continue
+        for line in lines:
+            fields = line.split()
+            if len(fields) < 10:
+                continue
+            local_hex, _, local_port_hex = fields[1].partition(":")
+            remote_hex, _, remote_port_hex = fields[2].partition(":")
+            try:
+                rows.append({
+                    "protocol": proto,
+                    "local_ip": _decode_ip(local_hex, v6),
+                    "local_port": int(local_port_hex, 16),
+                    "remote_ip": _decode_ip(remote_hex, v6),
+                    "remote_port": int(remote_port_hex, 16),
+                    "state": _TCP_STATES.get(fields[3].upper(), fields[3]) if proto == "TCP" else "UNCONNECTED",
+                    "process": inodes.get(fields[9]),
+                })
+            except Exception:  # noqa: BLE001
+                continue
+            if len(rows) >= limit:
+                return rows
+    return rows
+
+
+def collect():
+    return {
+        "success": True,
+        "action": "metrics",
+        "hostname": socket.gethostname(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "cpu_percent": cpu_percent(),
+        "memory": memory_info(),
+        "disk": disk_info("/"),
+        "uptime_seconds": round(uptime_seconds(), 1),
+        "network": network_info(),
+        "interfaces": interfaces_info(),
+        "connections": connections_info(),
+    }
+
+
+def main() -> int:
+    try:
+        payload = collect()
+    except Exception as exc:  # noqa: BLE001 - helper must always emit JSON
+        payload = {
+            "success": False,
+            "action": "metrics",
+            "message": "metrics collection failed",
+            "error": type(exc).__name__,
+        }
+        print(json.dumps(payload))
+        return 1
+    print(json.dumps(payload))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

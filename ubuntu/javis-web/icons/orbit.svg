@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="Orbital matrix">
+  <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#6366F1" transform="rotate(-20 24 24)"/>
+  <ellipse cx="24" cy="24" rx="17" ry="7" stroke="#0891B2" stroke-width="2.5" stroke-dasharray="5 4" transform="rotate(50 24 24)"/>
+  <circle cx="24" cy="24" r="3" fill="#0891B2" stroke="none"/>
+  <circle cx="38.5" cy="17.5" r="2.4" fill="#D97706" stroke="none"/>
+  <circle cx="12" cy="33" r="2.2" fill="#6366F1" stroke="none"/>
+</svg>
